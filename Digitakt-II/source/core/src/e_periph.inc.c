@@ -541,6 +541,146 @@ static const uint8_t TR_ENQUEUE_BYTES[] = {0x2f, 0x0a, 0x2f, 0x02, 0x20, 0x6f, 0
 #define TR_PAGE 0x4F100000u
 #define TR_RETRY 20000
 
+/* transfer.lz4_block: un blocco LZ4 (formato a sequenze) in coda a `out` */
+static int lz4_block(const uint8_t *src, size_t n, e_buf *out)
+{
+    size_t i = 0;
+    while (i < n) {
+        uint8_t tok = src[i++];
+        size_t lit = tok >> 4, ml, off, k, start;
+        if (lit == 15) {
+            uint8_t b;
+            do {
+                if (i >= n)
+                    return -1;
+                b = src[i++];
+                lit += b;
+            } while (b == 255);
+        }
+        if (i + lit > n || e_buf_put(out, src + i, lit))
+            return -1;
+        i += lit;
+        if (i >= n)
+            break;
+        if (i + 2 > n)
+            return -1;
+        off = (size_t)(src[i] | src[i + 1] << 8);
+        i += 2;
+        ml = tok & 15;
+        if (ml == 15) {
+            uint8_t b;
+            do {
+                if (i >= n)
+                    return -1;
+                b = src[i++];
+                ml += b;
+            } while (b == 255);
+        }
+        ml += 4;
+        if (!off || off > out->n)
+            return -1;
+        start = out->n - off;
+        for (k = 0; k < ml; k++) {               /* le copie si possono sovrapporre */
+            uint8_t c = out->p[start + k];
+            if (e_buf_put(out, &c, 1))
+                return -1;
+        }
+    }
+    return 0;
+}
+
+/* transfer.lz4_frame */
+static int lz4_frame(const uint8_t *d, size_t n, e_buf *out)
+{
+    uint8_t flg;
+    size_t i;
+    if (n < 7 || memcmp(d, "\x04\x22\x4d\x18", 4))
+        return -1;
+    flg = d[4];
+    i = 6 + ((flg & 0x08) ? 8 : 0) + ((flg & 0x01) ? 4 : 0) + 1;
+    while (i + 4 <= n) {
+        uint32_t size = (uint32_t)d[i] | (uint32_t)d[i + 1] << 8 | (uint32_t)d[i + 2] << 16 | (uint32_t)d[i + 3] << 24;
+        int rawb;
+        i += 4;
+        if (!size)
+            break;
+        rawb = (size & 0x80000000u) != 0;
+        size &= 0x7FFFFFFFu;
+        if (i + size > n)
+            return -1;
+        if (rawb ? e_buf_put(out, d + i, size) : lz4_block(d + i, size, out))
+            return -1;
+        i += size;
+        if (flg & 0x10)
+            i += 4;
+    }
+    return 0;
+}
+
+/* un pezzo di risposta del firmware -> (quando completo) il messaggio verso rt.c */
+static void tr_part(dt_engine *e, const uint8_t *raw, uint32_t n)
+{
+    e_transfer *t = &e->tr;
+    uint32_t num, off, total, size, plen;
+    const uint8_t *part;
+    e_buf msg = {NULL, 0, 0};
+    uint8_t hdr[0x1c];
+    uint32_t len;
+    if (n < 0x1c) {
+        len = n;                                   /* come prima: il pezzo cosi' com'e' */
+        e_buf_put(&t->last_reply, &len, 4);
+        e_buf_put(&t->last_reply, raw, n);
+        return;
+    }
+    num = e_be32(raw + 2);
+    off = e_be32(raw + 0x0a);
+    total = e_be32(raw + 0x12);
+    size = total & 0x7FFFFFFFu;
+    plen = e_be16(raw + 0x16);
+    if (0x1c + plen > n)
+        plen = n - 0x1c;
+    part = raw + 0x1c;
+    if (off == 0 && plen >= size) {
+        e_buf_put(&msg, part, size);
+    } else {
+        if (t->part_num != num || !t->parts.n) {   /* un messaggio nuovo */
+            t->parts.n = 0;
+            t->part_num = num;
+        }
+        if (off + plen > t->parts.n) {             /* i pezzi arrivano in ordine; un buco resta zero */
+            size_t need = off + plen;
+            while (t->parts.n < need) {
+                uint8_t z = 0;
+                e_buf_put(&t->parts, &z, 1);
+            }
+        }
+        memcpy(t->parts.p + off, part, plen);
+        t->parts_have += plen;
+        if (t->parts_have < size)
+            return;
+        e_buf_put(&msg, t->parts.p, size);
+        t->parts.n = 0;
+        t->parts_have = 0;
+    }
+    if ((total & 0x80000000u) && msg.n >= 4 && !memcmp(msg.p, "\x04\x22\x4d\x18", 4)) {
+        e_buf dec = {NULL, 0, 0};
+        if (!lz4_frame(msg.p, msg.n, &dec)) {
+            free(msg.p);
+            msg = dec;
+        } else
+            free(dec.p);
+    }
+    memcpy(hdr, raw, 0x1c);
+    len = 0x1c + (uint32_t)msg.n;
+    if (len <= 0x10000) {
+        e_buf_put(&t->last_reply, &len, 4);
+        e_buf_put(&t->last_reply, hdr, 0x1c);
+        if (msg.n)
+            e_buf_put(&t->last_reply, msg.p, msg.n);
+    }
+    free(msg.p);
+}
+
 static void h_tr_usb_send(uc_engine *uc, uint64_t a, uint32_t s, void *ud)
 {
     dt_engine *e = (dt_engine *)ud;
@@ -549,14 +689,13 @@ static void h_tr_usb_send(uc_engine *uc, uint64_t a, uint32_t s, void *ud)
     (void)uc; (void)a; (void)s;
     e_read(e, sp, b, 12);
     ret = e_be32(b); n = e_be32(b + 4); buf = e_be32(b + 8);
-    {                                     /* RpcLink.replies: [u32 n][raw] in coda (dt_engine_rpc_replies) */
+    {
+        /* RpcLink.replies + _reassemble: i pezzi (<= 0x400 byte) si rimettono insieme e
+           un payload LZ4 si decomprime; verso rt.c (dt_engine_rpc_replies) va il
+           messaggio intero, con un'intestazione di 0x1c byte davanti come un pezzo solo */
         uint8_t *raw = (n > 0 && n <= 0x10000) ? (uint8_t *)malloc(n) : NULL;
-        uint32_t len = 0;
         if (raw && !e_read(e, buf, raw, n))
-            len = n;
-        e_buf_put(&e->tr.last_reply, &len, 4);
-        if (len)
-            e_buf_put(&e->tr.last_reply, raw, len);
+            tr_part(e, raw, n);
         free(raw);
     }
     e->tr.replies++;

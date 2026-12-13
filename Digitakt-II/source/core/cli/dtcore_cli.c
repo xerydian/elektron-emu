@@ -787,8 +787,59 @@ static int cmd_drive_test(int argc, char **argv)
     return r;
 }
 
+/* dtcore drive-ls --syx SYX --state F PATH...: le cartelle del +Drive, come il pannello */
+static int cmd_drive_ls(int argc, char **argv)
+{
+    const char *syx_path = NULL, *state = NULL;
+    size_t len, n, i;
+    uint8_t *syx;
+    char err[256] = "";
+    dt_rt *rt;
+    dt_drive_entry *ent;
+    pthread_t th;
+    int k, r = 0;
+    for (k = 0; k < argc; k++) {
+        if (!strcmp(argv[k], "--syx") && k + 1 < argc) syx_path = argv[++k];
+        else if (!strcmp(argv[k], "--state") && k + 1 < argc) state = argv[++k];
+    }
+    if (!syx_path || !state)
+        return 2;
+    syx = read_file(syx_path, &len);
+    rt = syx ? dt_rt_new(syx, len, state, 48000, 256, err, sizeof err) : NULL;
+    if (!rt) {
+        fprintf(stderr, "%s\n", err);
+        return 1;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    pthread_create(&th, NULL, render_loop, rt);
+    for (k = 0; k < argc; k++) {
+        double t0;
+        if (argv[k][0] != '/')
+            continue;
+        t0 = now_s();
+        ent = NULL;
+        n = 0;
+        if (dt_drive_ls(rt, argv[k], &ent, &n, err, sizeof err)) {
+            printf("ls %s: ERRORE (%.2f s) %s\n", argv[k], now_s() - t0, err);
+            r = 1;
+            continue;
+        }
+        printf("ls %s: %zu (%.2f s)\n", argv[k], n, now_s() - t0);
+        for (i = 0; i < n; i++)
+            printf("    %c %-32s %u\n", ent[i].type, ent[i].name, ent[i].size);
+        free(ent);
+    }
+    g_render_run = 0;
+    pthread_join(th, NULL);
+    dt_rt_free(rt);
+    free(syx);
+    return r;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "drive-ls"))
+        return cmd_drive_ls(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "drive-test"))
         return cmd_drive_test(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "coldboot"))

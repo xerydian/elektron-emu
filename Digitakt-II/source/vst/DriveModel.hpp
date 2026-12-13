@@ -222,11 +222,21 @@ private:
         say("reading " + p + " ...");
         std::vector<DriveEntry> es;
         std::string err;
-        if (!list(rt, p, es, err)) { say(err, true); return; }
+        if (!list(rt, p, es, err)) {
+            // the list still shows the folder read last: the path goes back to it, so that a click
+            // in that list does not land in a folder that is not there (/incoming/incoming)
+            std::lock_guard<std::mutex> g(fMx);
+            fSnap.path = fListed;
+            fSnap.message = err;
+            fSnap.error = true;
+            ++fSnap.version;
+            return;
+        }
         int dirs = 0, files = 0;
         for (auto& e : es) (e.dir ? dirs : files)++;
         std::lock_guard<std::mutex> g(fMx);
         fSnap.entries = std::move(es);
+        fListed = p;
         fSnap.message = std::to_string(dirs) + " folders, " + std::to_string(files) + " files";
         fSnap.error = false;
         ++fSnap.version;
@@ -433,6 +443,7 @@ private:
     std::function<dt_rt*()> fEngineFn;
     mutable std::mutex fMx;
     std::condition_variable fCv, fIdle;
+    std::string fListed = "/";      // the folder fSnap.entries belong to
     bool fClosed = false, fRunning = false;
     std::deque<Job> fJobs;
     bool fQuit = false, fPending = false;

@@ -237,6 +237,9 @@ typedef struct {
     int32_t hint;
     int64_t seq, slot, sent, replies;
     e_buf last_reply;
+    e_buf parts;                  /* RpcLink._parts: il messaggio a pezzi in corso */
+    uint32_t part_num;
+    size_t parts_have;
     int installed;
 } e_transfer;
 
