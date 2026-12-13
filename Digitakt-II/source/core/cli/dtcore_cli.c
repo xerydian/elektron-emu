@@ -698,6 +698,7 @@ static int cmd_coldboot(int argc, char **argv)
 }
 
 #include <pthread.h>
+#include <windows.h>
 static volatile int g_render_run = 1;
 
 static void *render_loop(void *arg)
@@ -705,8 +706,12 @@ static void *render_loop(void *arg)
     dt_rt *rt = (dt_rt *)arg;
     static float buf[256];
     float *o[1] = {buf};
-    while (g_render_run)
-        dt_rt_render(rt, 256, o, 1, 1);           /* l'host: il tempo del motore avanza */
+    int live = getenv("DT_LIVE") != NULL;          /* come un host: tempo reale, senza aspettare il motore */
+    double t0 = now_s(), k = 0;
+    while (g_render_run) {
+        dt_rt_render(rt, 256, o, 1, !live);       /* l'host: il tempo del motore avanza */
+        if (live) { k += 256.0 / 48000.0; while (now_s() - t0 < k) Sleep(1); }
+    }
     return NULL;
 }
 
@@ -787,8 +792,185 @@ static int cmd_drive_test(int argc, char **argv)
     return r;
 }
 
+/* dtcore drive-ls --syx SYX --state F PATH...: le cartelle del +Drive, come il pannello */
+static int cmd_drive_ls(int argc, char **argv)
+{
+    const char *syx_path = NULL, *state = NULL;
+    size_t len, n, i;
+    uint8_t *syx;
+    char err[256] = "";
+    dt_rt *rt;
+    dt_drive_entry *ent;
+    pthread_t th;
+    int k, r = 0;
+    for (k = 0; k < argc; k++) {
+        if (!strcmp(argv[k], "--syx") && k + 1 < argc) syx_path = argv[++k];
+        else if (!strcmp(argv[k], "--state") && k + 1 < argc) state = argv[++k];
+    }
+    if (!syx_path || !state)
+        return 2;
+    syx = read_file(syx_path, &len);
+    rt = syx ? dt_rt_new(syx, len, state, 48000, 256, err, sizeof err) : NULL;
+    if (!rt) {
+        fprintf(stderr, "%s\n", err);
+        return 1;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    pthread_create(&th, NULL, render_loop, rt);
+    for (k = 0; k < argc; k++) {
+        double t0;
+        if (!strcmp(argv[k], "--rm") && k + 1 < argc) {   /* --rm PATH: rmdir, poi tutto l'albero */
+            const char *p = argv[++k];
+            t0 = now_s();
+            printf("rmdir %s: %s %s\n", p, dt_drive_rmdir(rt, p, err, sizeof err) ? "ERRORE" : "ok", err);
+            err[0] = 0;
+            printf("rmtree %s: %s (%.2f s) %s\n", p, dt_drive_rmtree(rt, p, err, sizeof err) ? "ERRORE" : "ok", now_s() - t0, err);
+            continue;
+        }
+        if (!strncmp(argv[k], "sleep:", 6)) {        /* sleep:S: il motore gira S secondi */
+            Sleep((DWORD)(atof(argv[k] + 6) * 1000));
+            printf("dopo %s s: stato '%s'\n", argv[k] + 6, dt_rt_status(rt));
+            continue;
+        }
+        if (argv[k][0] != '/')
+            continue;
+        t0 = now_s();
+        ent = NULL;
+        n = 0;
+        if (dt_drive_ls(rt, argv[k], &ent, &n, err, sizeof err)) {
+            printf("ls %s: ERRORE (%.2f s) %s\n", argv[k], now_s() - t0, err);
+            r = 1;
+            continue;
+        }
+        printf("ls %s: %zu (%.2f s)\n", argv[k], n, now_s() - t0);
+        for (i = 0; i < n; i++)
+            printf("    %c %-32s %u\n", ent[i].type, ent[i].name, ent[i].size);
+        free(ent);
+    }
+    g_render_run = 0;
+    pthread_join(th, NULL);
+    dt_rt_free(rt);
+    free(syx);
+    return r;
+}
+
+/* dtcore drive-load: WAV nel +Drive, poi LOAD TO TRK 1 dal menu (come StarterKit.hpp),
+   lo schermo in PGM e la traccia 1 suonata da una nota */
+static volatile long g_blocks;
+static float *g_cap;
+static volatile size_t g_capn, g_capmax;
+static void *render_count(void *arg)
+{
+    dt_rt *rt = (dt_rt *)arg;
+    static float buf[17 * 512];
+    float *o[17];
+    int i;
+    for (i = 0; i < 17; i++) o[i] = buf + i * 512;
+    while (g_render_run) {
+        dt_rt_render(rt, 512, o, 17, 1);
+        if (g_cap && g_capn + 512 <= g_capmax) { memcpy(g_cap + g_capn, o[1], 512 * sizeof(float)); g_capn += 512; }
+        g_blocks++;
+    }
+    return NULL;
+}
+static void dl_wait(long n) { long u = g_blocks + n; while (g_blocks < u) Sleep(1); }
+static void dl_key(dt_rt *rt, int code, long after) { dt_rt_panel(rt, DT_PANEL_PRESS, code, 0); dl_wait(4); dt_rt_panel(rt, DT_PANEL_RELEASE, code, 0); dl_wait(after); }
+static void dl_chord(dt_rt *rt, int hold, int code) { dt_rt_panel(rt, DT_PANEL_PRESS, hold, 0); dl_wait(8); dl_key(rt, code, 8); dt_rt_panel(rt, DT_PANEL_RELEASE, hold, 0); dl_wait(30); }
+static void dl_shot(dt_rt *rt, const char *dir, const char *name)
+{
+    uint8_t px[128 * 64], leds[50];
+    char p[1024];
+    FILE *f;
+    dt_rt_screen(rt, px, leds);
+    snprintf(p, sizeof p, "%s/%s.pgm", dir, name);
+    f = fopen(p, "wb");
+    if (f) { fprintf(f, "P5 128 64 255\n"); fwrite(px, 1, sizeof px, f); fclose(f); }
+}
+static int cmd_drive_load(int argc, char **argv)
+{
+    const char *syx_path = NULL, *state = NULL, *dir = ".";
+    size_t len, i;
+    uint8_t *syx;
+    char err[256] = "";
+    dt_rt *rt;
+    pthread_t th;
+    int k, down = 0;
+    enum { TRIG1 = 25, YES = 10, NO = 12, UP = 11, DOWN = 14, RIGHT = 15, FUNC = 17, TRK = 16, SAMPLING = 50 };
+    for (k = 0; k < argc; k++) {
+        if (!strcmp(argv[k], "--syx") && k + 1 < argc) syx_path = argv[++k];
+        else if (!strcmp(argv[k], "--state") && k + 1 < argc) state = argv[++k];
+        else if (!strcmp(argv[k], "--out") && k + 1 < argc) dir = argv[++k];
+        else if (!strcmp(argv[k], "--down") && k + 1 < argc) down = atoi(argv[++k]);
+    }
+    syx = read_file(syx_path, &len);
+    rt = syx ? dt_rt_new(syx, len, state, 48000, 512, err, sizeof err) : NULL;
+    if (!rt) { fprintf(stderr, "%s\n", err); return 1; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    pthread_create(&th, NULL, render_count, rt);
+    dl_wait(100);
+    for (k = 0; k < argc; k++)                      /* --put /PATH=FILE.wav */
+        if (!strcmp(argv[k], "--put") && k + 1 < argc) {
+            char *eq = strchr(argv[++k], '=');
+            size_t wl, bl;
+            uint8_t *w, *b;
+            if (!eq) continue;
+            *eq = 0;
+            w = read_file(eq + 1, &wl);
+            if (!w || dt_wav2dt(w, wl, &b, &bl, err, sizeof err) || dt_drive_put(rt, argv[k], b, bl, NULL, NULL, err, sizeof err)) {
+                printf("put %s: ERRORE %s\n", argv[k], err);
+                return 1;
+            }
+            printf("put %s: %zu byte\n", argv[k], bl);
+        }
+    dl_wait(50);
+    for (k = 0; k < argc; k++) {                    /* --load T:K: il file K della lista sulla traccia T */
+        int t, kk;
+        char nm[32];
+        if (strcmp(argv[k], "--load") || k + 1 >= argc || sscanf(argv[k + 1], "%d:%d", &t, &kk) != 2)
+            continue;
+        for (i = 0; i < 4; i++) dl_key(rt, NO, 12);
+        dl_chord(rt, TRK, TRIG1 + t - 1);
+        dl_chord(rt, FUNC, SAMPLING);
+        dl_key(rt, YES, 24);
+        for (i = 0; i < 3; i++) dl_key(rt, DOWN, 12);
+        dl_key(rt, YES, 24);
+        for (i = 0; i < 20; i++) dl_key(rt, UP, 10);
+        for (i = 0; i < (size_t)kk; i++) dl_key(rt, DOWN, 10);
+        snprintf(nm, sizeof nm, "list-t%d", t);
+        dl_shot(rt, dir, nm);
+        dl_key(rt, YES, 24);
+        dl_key(rt, RIGHT, 24);
+        dl_key(rt, DOWN, 24);
+        dl_key(rt, YES, 60);
+    }
+    for (i = 0; i < 4; i++) dl_key(rt, NO, 12);
+    dl_chord(rt, TRK, TRIG1);
+    dl_wait(50);
+    dl_shot(rt, dir, "4-main");
+    g_capmax = 48000 * 3;
+    g_cap = (float *)calloc(g_capmax, sizeof(float));
+    dl_wait(4);
+    dl_key(rt, TRIG1, 400);                          /* la traccia 1 dal tasto TRIG 1 */
+    {
+        char p[1024];
+        FILE *f;
+        snprintf(p, sizeof p, "%s/track1.f32", dir);
+        f = fopen(p, "wb");
+        if (f) { fwrite(g_cap, sizeof(float), g_capn, f); fclose(f); }
+        printf("audio: %zu campioni\n", (size_t)g_capn);
+    }
+    g_render_run = 0;
+    pthread_join(th, NULL);
+    dt_rt_free(rt);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "drive-load"))
+        return cmd_drive_load(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "drive-ls"))
+        return cmd_drive_ls(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "drive-test"))
         return cmd_drive_test(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "coldboot"))

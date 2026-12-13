@@ -72,6 +72,29 @@ int dt_drive_rm(dt_rt *rt, const char *path, char *err, size_t errlen)
     return path_call(rt, RD_DELETE_FILE, path, err, errlen, "elimina");
 }
 
+/* prima i file e le cartelle dentro, poi la cartella: come Transfer, che cancella anche una cartella piena */
+int dt_drive_rmtree(dt_rt *rt, const char *path, char *err, size_t errlen)
+{
+    dt_drive_entry *v = NULL;
+    size_t n = 0, i;
+    int r = dt_drive_ls(rt, path, &v, &n, err, errlen);
+    if (r)
+        return r;
+    for (i = 0; i < n && !r; i++) {
+        size_t pl = strlen(path) + strlen(v[i].name) + 2;
+        char *c = (char *)malloc(pl);
+        if (!c) {
+            r = DT_ERR_NOMEM;
+            break;
+        }
+        snprintf(c, pl, "%s%s%s", path, strcmp(path, "/") ? "/" : "", v[i].name);
+        r = v[i].type == 'D' ? dt_drive_rmtree(rt, c, err, errlen) : dt_drive_rm(rt, c, err, errlen);
+        free(c);
+    }
+    free(v);
+    return r ? r : dt_drive_rmdir(rt, path, err, errlen);
+}
+
 /* Client.ls + parse_dir */
 int dt_drive_ls(dt_rt *rt, const char *path, dt_drive_entry **out, size_t *count, char *err, size_t errlen)
 {

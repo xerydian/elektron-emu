@@ -222,11 +222,21 @@ private:
         say("reading " + p + " ...");
         std::vector<DriveEntry> es;
         std::string err;
-        if (!list(rt, p, es, err)) { say(err, true); return; }
+        if (!list(rt, p, es, err)) {
+            // la lista mostra ancora la cartella letta per ultima: il percorso torna li', cosi' un clic
+            // in quella lista non finisce in una cartella che non c'e' (/incoming/incoming)
+            std::lock_guard<std::mutex> g(fMx);
+            fSnap.path = fListed;
+            fSnap.message = err;
+            fSnap.error = true;
+            ++fSnap.version;
+            return;
+        }
         int dirs = 0, files = 0;
         for (auto& e : es) (e.dir ? dirs : files)++;
         std::lock_guard<std::mutex> g(fMx);
         fSnap.entries = std::move(es);
+        fListed = p;
         fSnap.message = std::to_string(dirs) + " folders, " + std::to_string(files) + " files";
         fSnap.error = false;
         ++fSnap.version;
@@ -417,8 +427,9 @@ private:
         const std::string base = path();
         for (auto& it : items) {
             const std::string p = child(base, it.first);
+            if (it.second) say("deleting " + p + " and all it holds ...");
             char err[256] = "";
-            const int r = it.second ? dt_drive_rmdir(rt, p.c_str(), err, sizeof err) : dt_drive_rm(rt, p.c_str(), err, sizeof err);
+            const int r = it.second ? dt_drive_rmtree(rt, p.c_str(), err, sizeof err) : dt_drive_rm(rt, p.c_str(), err, sizeof err);
             if (r) { say(err[0] ? err : "error", true); return; }
         }
         changed();
@@ -433,6 +444,7 @@ private:
     std::function<dt_rt*()> fEngineFn;
     mutable std::mutex fMx;
     std::condition_variable fCv, fIdle;
+    std::string fListed = "/";      // la cartella di fSnap.entries
     bool fClosed = false, fRunning = false;
     std::deque<Job> fJobs;
     bool fQuit = false, fPending = false;

@@ -865,6 +865,7 @@ void dt_engine_free(dt_engine *e)
         free(e->tr.q[(e->tr.head + i) % e->tr.cap].data);
     free(e->tr.q);
     free(e->tr.last_reply.p);
+    free(e->tr.parts.p);
     free(e->sw.seq);
     free(e->inbox);
     if (e_cur == e)

@@ -192,7 +192,7 @@ static au_arr *au_pcm(e_audio *a, uint32_t slot)
     if (s->cache)
         return s->cache;
     stereo = s->right != s->left;
-    n = stereo ? s->nsamp / 2 : s->nsamp;
+    n = s->nsamp / 2;   /* nsamp: byte per canale, anche per il mono (OS 1.16: 34690 per 17345 frame) */
     r = au_new(n);
     raw = (uint8_t *)malloc(2 * n + 1);
     if (!r || !raw) {
@@ -226,7 +226,7 @@ static int audio_channels(dt_engine *e, uint32_t slot, float **left, float **rig
     if (!s)
         return 0;
     stereo = s->right != s->left;
-    k = stereo ? s->nsamp / 2 : s->nsamp;
+    k = s->nsamp / 2;   /* nsamp: byte per canale, anche per il mono (OS 1.16: 34690 per 17345 frame) */
     *left = (float *)malloc((k ? k : 1) * sizeof(float));
     raw = (uint8_t *)malloc(2 * k + 1);
     if (!*left || !raw) {
