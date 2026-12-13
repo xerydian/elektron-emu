@@ -232,7 +232,7 @@ DT_API int dt_drive_ls(dt_rt *rt, const char *path, dt_drive_entry **out, size_t
 DT_API int dt_drive_mkdir(dt_rt *rt, const char *path, char *err, size_t errlen);
 DT_API int dt_drive_rmdir(dt_rt *rt, const char *path, char *err, size_t errlen);
 DT_API int dt_drive_rm(dt_rt *rt, const char *path, char *err, size_t errlen);
-/* a folder and all it holds: the firmware deletes only empty folders */
+/* una cartella con tutto quello che contiene: il firmware cancella solo cartelle vuote */
 DT_API int dt_drive_rmtree(dt_rt *rt, const char *path, char *err, size_t errlen);
 DT_API int dt_drive_put(dt_rt *rt, const char *path, const uint8_t *data, size_t len,
                         void (*progress)(void *ctx, size_t off, size_t total), void *ctx,

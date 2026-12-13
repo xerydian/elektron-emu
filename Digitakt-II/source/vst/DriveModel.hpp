@@ -223,8 +223,8 @@ private:
         std::vector<DriveEntry> es;
         std::string err;
         if (!list(rt, p, es, err)) {
-            // the list still shows the folder read last: the path goes back to it, so that a click
-            // in that list does not land in a folder that is not there (/incoming/incoming)
+            // la lista mostra ancora la cartella letta per ultima: il percorso torna li', cosi' un clic
+            // in quella lista non finisce in una cartella che non c'e' (/incoming/incoming)
             std::lock_guard<std::mutex> g(fMx);
             fSnap.path = fListed;
             fSnap.message = err;
@@ -444,7 +444,7 @@ private:
     std::function<dt_rt*()> fEngineFn;
     mutable std::mutex fMx;
     std::condition_variable fCv, fIdle;
-    std::string fListed = "/";      // the folder fSnap.entries belong to
+    std::string fListed = "/";      // la cartella di fSnap.entries
     bool fClosed = false, fRunning = false;
     std::deque<Job> fJobs;
     bool fQuit = false, fPending = false;

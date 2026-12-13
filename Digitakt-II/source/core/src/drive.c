@@ -72,7 +72,7 @@ int dt_drive_rm(dt_rt *rt, const char *path, char *err, size_t errlen)
     return path_call(rt, RD_DELETE_FILE, path, err, errlen, "elimina");
 }
 
-/* the folder's files and folders first, then the folder: like Transfer, which deletes a full folder */
+/* prima i file e le cartelle dentro, poi la cartella: come Transfer, che cancella anche una cartella piena */
 int dt_drive_rmtree(dt_rt *rt, const char *path, char *err, size_t errlen)
 {
     dt_drive_entry *v = NULL;
