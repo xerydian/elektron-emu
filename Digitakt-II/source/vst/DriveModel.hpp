@@ -427,8 +427,9 @@ private:
         const std::string base = path();
         for (auto& it : items) {
             const std::string p = child(base, it.first);
+            if (it.second) say("deleting " + p + " and all it holds ...");
             char err[256] = "";
-            const int r = it.second ? dt_drive_rmdir(rt, p.c_str(), err, sizeof err) : dt_drive_rm(rt, p.c_str(), err, sizeof err);
+            const int r = it.second ? dt_drive_rmtree(rt, p.c_str(), err, sizeof err) : dt_drive_rm(rt, p.c_str(), err, sizeof err);
             if (r) { say(err[0] ? err : "error", true); return; }
         }
         changed();

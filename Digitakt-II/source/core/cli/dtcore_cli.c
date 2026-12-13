@@ -814,6 +814,14 @@ static int cmd_drive_ls(int argc, char **argv)
     pthread_create(&th, NULL, render_loop, rt);
     for (k = 0; k < argc; k++) {
         double t0;
+        if (!strcmp(argv[k], "--rm") && k + 1 < argc) {   /* --rm PATH: rmdir, and if that fails the whole tree */
+            const char *p = argv[++k];
+            t0 = now_s();
+            printf("rmdir %s: %s %s\n", p, dt_drive_rmdir(rt, p, err, sizeof err) ? "ERRORE" : "ok", err);
+            err[0] = 0;
+            printf("rmtree %s: %s (%.2f s) %s\n", p, dt_drive_rmtree(rt, p, err, sizeof err) ? "ERRORE" : "ok", now_s() - t0, err);
+            continue;
+        }
         if (argv[k][0] != '/')
             continue;
         t0 = now_s();
