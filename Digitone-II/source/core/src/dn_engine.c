@@ -1291,6 +1291,7 @@ uint64_t dn_rt_leds(dt_rt *rt, uint8_t out[DN_LEDS])
     do {
         a = atomic_load_explicit(&e->leds_seq, memory_order_acquire);
         memcpy(out, e->leds_pub, DN_LEDS);
+        atomic_thread_fence(memory_order_acquire);
         b = atomic_load_explicit(&e->leds_seq, memory_order_acquire);
     } while (a != b || (a & 1));
     return (uint64_t)e->leds.version;
